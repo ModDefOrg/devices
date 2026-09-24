@@ -73,41 +73,57 @@
 #     form, and register 1010 is not in the table, so none of these are modelled.
 #
 # Interpretation notes -- where the document is unclear and this profile had to
-# decide. Each is worth confirming on hardware:
+# decide. Each is worth confirming on hardware. Where the vendor's later
+# protocol document for another of its reclosers, the MT53RS (V1.6,
+# 2026-05-26), describes the same feature in much clearer English, that is
+# noted as a cross-check:
+# https://matismart.com/wp-content/uploads/2026/07/Communication-Protocol-for-MT53.pdf
 #   - Unit address. Section 2.1 gives 1 to 32 (0x01-0x20); register 0 and the
 #     frame tables give 1 to 247. Modelled as 1-247. 32 is the RS-485 unit-load
 #     count, so the lower figure reads as advice on bus size.
 #   - Reset (register 18). "2020: System reset" is modelled as decimal 2020
 #     (0x07E4), like every other value in the table. Under section 1's
-#     hexadecimal default it would be 0x2020 (8224). If 2020 is refused with
-#     exception 03, try 8224.
+#     hexadecimal default it would be 0x2020 (8224). The MT53RS document
+#     supports the decimal reading: its reset register takes the same 2020, in
+#     a table whose other values (ranges such as 1~3600 s) are plainly
+#     decimal. If 2020 is refused with exception 03, try 8224.
 #   - Registers 11 and 12 carry the same name, "Current fault count". The
 #     likeliest cause is two Chinese terms that both translate as "current": the
 #     present count in the reclosing cycle, and a count of over-current faults.
 #     Which register is which is unknown, so they are modelled as fault counters
-#     A and B.
+#     A and B. The MT53RS document has a single "Current Cycled Tripping
+#     Count": the trips in the present reclose cycle, reset once the breaker
+#     has stayed closed for the stabilisation time. One of the two here is
+#     probably that count.
 #   - Register 24 (voltage protection state) gives values 0 and 1 the same text,
 #     "The voltage is normal". Value 8 is printed as "lower than L2: 160 V" and
 #     value 9 as "lower than L2: 50 V"; the first is presumably L1. Value 10,
 #     "Current fault", sits in an otherwise voltage-only list. All are
 #     transcribed as printed.
 #   - Register 13 (display status) lists blinking red, green and yellow at 4-6
-#     and red, green and yellow "flash" at 7-9. These are probably two blink
-#     rates; the translation does not say which is which. The register is
-#     writable, with no word on what a write does.
+#     and red, green and yellow "flash" at 7-9. The MT53RS document gives the
+#     same sequence as flashing (4-6) and rapid flashing (7-9), so these are
+#     probably two blink rates with 7-9 the faster. The register is writable,
+#     with no word on what a write does.
 #   - Register 15 (Hall position sensors) has no byte length or default; bits 0
 #     to 2 are named and the rest are undefined. It is read as one word like
 #     every other register. "Split Hall" is taken as the open-position sensor,
 #     "Closed Hall" as the closed-position sensor, and "Reset Hall" as the
-#     mechanism's reset position.
+#     mechanism's reset position. The MT53RS document names the same three
+#     bits "Opening Hall", "Reset Hall" and "Closing Hall", which supports that
+#     reading; it also puts a motor fault at bit 3, which this document does
+#     not define.
 #   - Registers 25 and 26 ("High voltage value", "Low voltage") could be recorded
 #     extremes or protection thresholds. Register 31 ("Report status", added in
 #     V1.5 alongside the reporting feature) has no documented values. Register
 #     32, a software identification number, is printed with unit "S", which is
 #     dropped. Whether registers 33 and 34 (hours and seconds) combine into one
-#     run time is not stated.
-#   - The 12 bytes at register 40 ("Slug UID", a mistranslation of chip UID) are
-#     almost certainly the microcontroller's 96-bit unique ID. They are read as
+#     run time is not stated. The MT53RS document calls its equivalent pair the
+#     high and low words of the system clock, with the same H and S units,
+#     which leans towards one 32-bit counter without settling it.
+#   - The 12 bytes at register 40 ("Slug UID", a mistranslation of chip UID,
+#     which is what the MT53RS document calls it) are almost certainly the
+#     microcontroller's 96-bit unique ID. They are read as
 #     six words, high byte first; the byte order within the ID is not documented.
 #   - Registers 22 and 23 ("Input power supply voltage", 230 V, and "Input power
 #     frequency", 50 Hz) are writable and have defaults, so they are read as
@@ -178,9 +194,9 @@ enums:
       - { value: 4, name: RED_BLINKING, description: 'Red blinking ("blinking red lamp")' }
       - { value: 5, name: GREEN_BLINKING, description: 'Green blinking ("The green light is flashing")' }
       - { value: 6, name: YELLOW_BLINKING, description: 'Yellow blinking ("The yellow light is flashing")' }
-      - { value: 7, name: RED_FLASH, description: 'Red flash ("Red light flash"); how it differs from 4 is not documented' }
-      - { value: 8, name: GREEN_FLASH, description: 'Green flash ("Green light flash")' }
-      - { value: 9, name: YELLOW_FLASH, description: 'Yellow flash ("Yellow light flash")' }
+      - { value: 7, name: RED_FLASH, description: 'Red flash ("Red light flash"); probably the rapid rate, as in the MT53RS document' }
+      - { value: 8, name: GREEN_FLASH, description: 'Green flash ("Green light flash"); probably the rapid rate' }
+      - { value: 9, name: YELLOW_FLASH, description: 'Yellow flash ("Yellow light flash"); probably the rapid rate' }
       - { value: 10, name: ALTERNATING_SLOW_FLASH, description: 'Alternating, slow ("Alternating slow flashes")' }
       - { value: 11, name: ALTERNATING_FLASH, description: 'Alternating ("Alternating Flash")' }
 
@@ -308,7 +324,7 @@ devices:
 
           - point_id: reclose_stabilization_time
             name: "Reclose Stabilisation Time"
-            description: "Automatic reclosing stabilisation time, 10-600 s, default 30 (Automatic overlap stabilization). The document gives no further detail; on reclosers this is usually how long the breaker must stay closed before the reclosing cycle counts as successful."
+            description: "Automatic reclosing stabilisation time, 10-600 s, default 30 (Automatic overlap stabilization). The document gives no further detail; the vendor's MT53RS document describes its stabilisation times as how long the breaker must stay closed after a reclose before the cycle counts as stable."
             access: READ_WRITE
             storage_type: U16
             value_type: { primitive: UINT32 }
@@ -574,7 +590,7 @@ devices:
 
           - point_id: countdown
             name: "System Countdown"
-            description: "System countdown (System count-down). The document does not say what it counts down to; the time left before the next automatic close is the likely reading."
+            description: "System countdown (System count-down). The document does not say what it counts down to; the time left before the next automatic close is the likely reading, and the MT53RS document has an \"Auto-Reclose Countdown\" register for exactly that."
             access: READ_ONLY
             storage_type: U16
             value_type: { primitive: UINT32 }

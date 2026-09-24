@@ -22,9 +22,10 @@
 #     offset 70. The hexadecimal address is kept in a comment on every point.
 #   - Every register is a UInt16, one word, high byte first (section 2). No
 #     register is scaled. Values in the table are decimal despite section 1's
-#     "hexadecimal unless otherwise specified": ranges such as 1~3600 and the
-#     magic numbers 2020 (reset) and 2025 (upgrade mode) only make sense that
-#     way.
+#     "hexadecimal unless otherwise specified": a range such as 1~3600 s (one
+#     hour) only makes sense that way. The magic numbers 2020 (reset) and 2025
+#     (upgrade mode) are therefore read as decimal too, 0x07E4 and 0x07E9,
+#     although as 0x2020 and 0x2025 they would look just as deliberate.
 #   - The register table is captioned "Table 7", a number the document also
 #     gives the exception-code table before it.
 #   - Line settings: register 0x01 defaults to 3 (9600 b/s), 0x02 to 1 (no
