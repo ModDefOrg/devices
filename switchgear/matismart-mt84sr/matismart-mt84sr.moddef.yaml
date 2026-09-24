@@ -1,0 +1,680 @@
+# Source: Shanghai Matis Electric Co., Ltd. (matismart), "The MT84SR Recloser of
+# Matis -- Communication Protocol", document version V1.6, issued 2021-02-22.
+# https://matismart.com/wp-content/uploads/2025/12/Communication-Protocol-for-Smart-Auto-Recloser-MT84SR-EN.pdf
+# Register map confirmed against the vendor document above; not yet hardware-verified.
+# Part of the ModDef blessed device registry.
+#
+# The MT84SR is a motorised auto-recloser. It drives a circuit breaker open and
+# closed, closes it again automatically after a trip, trips it on over- or
+# under-voltage, and takes open, close and lock commands over RS-485 or from a
+# dry-contact input. The English document is translated from a Chinese original,
+# apparently by machine. Names here are cleaned up, with the document's own
+# wording kept in brackets so the table can be checked against the source. Two
+# mistranslations recur: "overlap" and "auto-replace" both stand for reclosing
+# (重合), and "splitting" or "separating brake" means opening the breaker (分闸).
+#
+# Encoding notes (from sections 1 to 3):
+#   - Modbus RTU slave on RS-485. Section 2.2 lists only 0x03 (read holding
+#     registers) and 0x06 (write single register), so the whole map is
+#     HOLDING_REGISTER space and every setting is its own single-register write.
+#   - The address column is headed "10 radix Address": plain decimal protocol
+#     addresses with no 4xxxx offset. The example frames in section 4.2 confirm
+#     it (the open command writes 0x0011, register 17; the status read fetches
+#     0x0010, register 16), so the ModDef offset equals the documented number.
+#     All 14 example frames in the document carry valid CRCs.
+#   - Every register is one 16-bit word. The "Data type" column says "byte" with
+#     a byte length of 2 throughout, which describes the word, not an 8-bit value.
+#     High byte first (section 2.3). No register is scaled; units are as printed
+#     (MS = ms, S = s, H = h, mv = mV).
+#   - Section 1 says values are hexadecimal "unless otherwise specified", but the
+#     register table is decimal throughout: ranges, defaults and enum values.
+#     Register 16 is explicitly marked "Decimal data", and the section 4.2
+#     example reads it back as 0x000C = 12, "Automatic mode-Close-Automatic".
+#   - Line settings. Registers 1 and 2 default to 1 (2400 b/s) and 2 (even
+#     parity). Data and stop bits are not stated; 8 data bits and 1 stop bit are
+#     the Modbus RTU norm with parity. At 2400 b/s one read of registers 0-36
+#     takes about 0.4 s on the wire; 9600 b/s is the fastest setting.
+#   - Registers 37 to 39 are not defined, so the map is two blocks, 0-36 and
+#     40-45, read separately rather than across the gap.
+#
+# Protocol behaviour this profile cannot express, and how it is handled:
+#   - Unsolicited reports (section 4.1). With register 30 at its default of 1,
+#     the device transmits on its own whenever its state changes, without being
+#     polled: address, function code 0x07, a length byte (0x02), a "feedback
+#     count" byte and a status byte, then the CRC. It sends the frame three
+#     times at 10 s intervals unless it receives a frame with function code 0x07
+#     in the meantime. This reuses 0x07, which in standard Modbus is Read
+#     Exception Status, and it breaks the single-master model: the frames collide
+#     with the master's polls and with other slaves' replies. ModDef has no
+#     construct for unsolicited frames. This profile assumes a polling master
+#     that first writes 0 to register 30 (01 06 00 1E 00 00 E9 CC at address 1)
+#     and reads register 16 for state. The acknowledgement frame is never shown;
+#     the standard 0x07 request (01 07 41 E2 at address 1) is the likely
+#     candidate. Status byte values, decimal:
+#        1 closed by RS-485 command      2 opened by RS-485 command
+#        3 closed by hand                4 opened by hand
+#        5 automatic delayed reclose     6 closed by dry contact
+#        7 opened by dry contact         8 current fault trip
+#        9 under-voltage trip           10 under-voltage recovery close
+#       11 over-voltage trip            12 over-voltage recovery close
+#       13 abnormal opening             14 abnormal closing
+#     The one example frame, 01 07 02 00 02 38 B5, is captioned "Manual
+#     disconnection" but carries status 2 (opened by RS-485 command); opening by
+#     hand is 4.
+#   - Broadcast reads are answered (sections 2.1 and 4.2). A read of register 0
+#     sent to address 0 gets a reply from the device's own address, which
+#     standard Modbus never does. That finds the address of a lone device; with
+#     several on the bus the replies collide. Broadcast writes are refused.
+#   - "Compatible instructions" (section 4.2) outside the documented function
+#     codes: 0x05 write-coil frames for open (coil 1, 01 05 00 01 FF 00 DD FA)
+#     and close (coil 2, 01 05 00 02 FF 00 2D FA), and a status read of register
+#     0x03F2 (1010) that answered 2 where register 16 answered 12. Section 2.2
+#     does not list 0x05, the reply to the coil writes is only shown in 0x06
+#     form, and register 1010 is not in the table, so none of these are modelled.
+#
+# Interpretation notes -- where the document is unclear and this profile had to
+# decide. Each is worth confirming on hardware:
+#   - Unit address. Section 2.1 gives 1 to 32 (0x01-0x20); register 0 and the
+#     frame tables give 1 to 247. Modelled as 1-247. 32 is the RS-485 unit-load
+#     count, so the lower figure reads as advice on bus size.
+#   - Reset (register 18). "2020: System reset" is modelled as decimal 2020
+#     (0x07E4), like every other value in the table. Under section 1's
+#     hexadecimal default it would be 0x2020 (8224). If 2020 is refused with
+#     exception 03, try 8224.
+#   - Registers 11 and 12 carry the same name, "Current fault count". The
+#     likeliest cause is two Chinese terms that both translate as "current": the
+#     present count in the reclosing cycle, and a count of over-current faults.
+#     Which register is which is unknown, so they are modelled as fault counters
+#     A and B.
+#   - Register 24 (voltage protection state) gives values 0 and 1 the same text,
+#     "The voltage is normal". Value 8 is printed as "lower than L2: 160 V" and
+#     value 9 as "lower than L2: 50 V"; the first is presumably L1. Value 10,
+#     "Current fault", sits in an otherwise voltage-only list. All are
+#     transcribed as printed.
+#   - Register 13 (display status) lists blinking red, green and yellow at 4-6
+#     and red, green and yellow "flash" at 7-9. These are probably two blink
+#     rates; the translation does not say which is which. The register is
+#     writable, with no word on what a write does.
+#   - Register 15 (Hall position sensors) has no byte length or default; bits 0
+#     to 2 are named and the rest are undefined. It is read as one word like
+#     every other register. "Split Hall" is taken as the open-position sensor,
+#     "Closed Hall" as the closed-position sensor, and "Reset Hall" as the
+#     mechanism's reset position.
+#   - Registers 25 and 26 ("High voltage value", "Low voltage") could be recorded
+#     extremes or protection thresholds. Register 31 ("Report status", added in
+#     V1.5 alongside the reporting feature) has no documented values. Register
+#     32, a software identification number, is printed with unit "S", which is
+#     dropped. Whether registers 33 and 34 (hours and seconds) combine into one
+#     run time is not stated.
+#   - The 12 bytes at register 40 ("Slug UID", a mistranslation of chip UID) are
+#     almost certainly the microcontroller's 96-bit unique ID. They are read as
+#     six words, high byte first; the byte order within the ID is not documented.
+#   - Registers 22 and 23 ("Input power supply voltage", 230 V, and "Input power
+#     frequency", 50 Hz) are writable and have defaults, so they are read as
+#     nominal settings rather than measurements. No ranges are documented for
+#     them or for register 21.
+#   - Registers 3 to 6 tune the drive mechanism's timing (0-100 ms). They are
+#     writable because the document says so; leave them at the factory values
+#     unless Matismart says otherwise.
+#   - The page footer reads "Matismart - MT51RS / MODBUS-RTU / RS485 Protocol
+#     Version:V2.0", carried over from another product's document; the cover and
+#     the version table say V1.6. The version table also records a "register
+#     shift" in V1.3 (2020-08-22), so units with older firmware may use other
+#     addresses.
+#
+# Safety:
+#   - Closing energises everything downstream. Auto-reclosing (register 9) is on
+#     by default and closes the breaker again 10 s (register 8) after a trip,
+#     and events 10 and 12 in section 4.1 show it also closes again after an
+#     over- or under-voltage trip once the voltage recovers (register 21,
+#     default 30 s). The document does not say whether a commanded open or a
+#     lock (register 17 = 3) holds off reclosing, so isolate the supply before
+#     working downstream.
+#   - Whether a close command is refused while the device is locked, or in
+#     manual mode (register 10 = 3), is not documented.
+#   - Modbus RTU has no authentication. Anything on the RS-485 segment can open,
+#     close or unlock the breaker, so keep the bus physically isolated or behind
+#     a gateway that filters writes.
+
+doc_id: matismart.mt84sr
+name: Matismart MT84SR Smart Auto-Recloser
+version: 1.0.0
+
+imports:
+  - uri: moddef:stdlib:measurands:1.0.0
+
+enums:
+  - type_id: baud_rate
+    name: Baud Rate
+    description: RS-485 line speed (register 1)
+    values:
+      - { value: 1, name: BPS_2400, description: "2400 bps (default)" }
+      - { value: 2, name: BPS_4800, description: 4800 bps }
+      - { value: 3, name: BPS_9600, description: 9600 bps }
+
+  - type_id: parity
+    name: Parity
+    description: RS-485 parity (register 2)
+    values:
+      - { value: 1, name: NONE, description: 'No parity ("No check")' }
+      - { value: 2, name: EVEN, description: "Even parity (default)" }
+      - { value: 3, name: ODD, description: Odd parity }
+
+  - type_id: operation_mode
+    name: Operation Mode
+    description: Operating mode of the device (register 10)
+    values:
+      - { value: 1, name: CONTROL, description: 'Control mode ("control model"); the document gives no further detail' }
+      - { value: 2, name: AUTOMATIC, description: "Automatic mode (default)" }
+      - { value: 3, name: MANUAL, description: Manual mode }
+
+  - type_id: display_status
+    name: Display Status
+    description: Indicator lamp pattern (register 13)
+    values:
+      - { value: 1, name: RED, description: 'Red ("red lantern")' }
+      - { value: 2, name: GREEN, description: Green }
+      - { value: 3, name: YELLOW, description: Yellow }
+      - { value: 4, name: RED_BLINKING, description: 'Red blinking ("blinking red lamp")' }
+      - { value: 5, name: GREEN_BLINKING, description: 'Green blinking ("The green light is flashing")' }
+      - { value: 6, name: YELLOW_BLINKING, description: 'Yellow blinking ("The yellow light is flashing")' }
+      - { value: 7, name: RED_FLASH, description: 'Red flash ("Red light flash"); how it differs from 4 is not documented' }
+      - { value: 8, name: GREEN_FLASH, description: 'Green flash ("Green light flash")' }
+      - { value: 9, name: YELLOW_FLASH, description: 'Yellow flash ("Yellow light flash")' }
+      - { value: 10, name: ALTERNATING_SLOW_FLASH, description: 'Alternating, slow ("Alternating slow flashes")' }
+      - { value: 11, name: ALTERNATING_FLASH, description: 'Alternating ("Alternating Flash")' }
+
+  - type_id: reclosing_state
+    name: Reclosing State
+    description: Breaker position, operating mode and the cause of the last change (register 16, decimal values)
+    values:
+      - { value: 0, name: EQUIPMENT_FAILURE, description: Equipment failure }
+      - { value: 1, name: AUTO_OPEN_TRIPPED, description: 'Automatic mode, open after a trip ("Automatic mode-Open-Trip")' }
+      - { value: 2, name: AUTO_OPEN_BY_COMMAND, description: 'Automatic mode, opened by command ("Automatic mode-Trip-Command")' }
+      - { value: 10, name: AUTO_CLOSED_BY_HAND, description: 'Automatic mode, closed by hand ("Auto-Close-Man")' }
+      - { value: 11, name: AUTO_CLOSED_BY_COMMAND, description: 'Automatic mode, closed by command ("Automatic mode-Close-Command")' }
+      - { value: 12, name: AUTO_CLOSED_BY_RECLOSE, description: 'Automatic mode, closed by automatic reclosing ("automatic mode-Close-Auto")' }
+      - { value: 20, name: MANUAL_OPEN, description: 'Manual mode, open ("Manual mode-Open-Manual")' }
+      - { value: 30, name: MANUAL_CLOSED, description: 'Manual mode, closed ("Manual mode-Close-Manual")' }
+
+  - type_id: breaker_command
+    name: Breaker Command
+    description: Values accepted by the control register (register 17)
+    values:
+      - { value: 1, name: OPEN, description: 'Open the breaker ("separating brake")' }
+      - { value: 2, name: CLOSE, description: 'Close the breaker ("switch on")' }
+      - { value: 3, name: LOCK, description: Lock }
+      - { value: 4, name: UNLOCK, description: 'Unlock ("deblocking")' }
+
+  - type_id: voltage_protection_state
+    name: Voltage Protection State
+    description: Over/under-voltage protection state (register 24, "OUPA state")
+    values:
+      - { value: 0, name: NORMAL_0, description: "The voltage is normal (the document gives 0 and 1 the same text)" }
+      - { value: 1, name: NORMAL_1, description: "The voltage is normal (the document gives 0 and 1 the same text)" }
+      - { value: 2, name: TOO_HIGH, description: The voltage is too high }
+      - { value: 3, name: ABOVE_275V, description: "Higher than L1, 275 V" }
+      - { value: 4, name: ABOVE_300V, description: "Higher than L2, 300 V" }
+      - { value: 5, name: ABOVE_350V, description: "Higher than L3, 350 V" }
+      - { value: 6, name: ABOVE_400V, description: "Higher than L4, 400 V" }
+      - { value: 7, name: TOO_LOW, description: The voltage is too low }
+      - { value: 8, name: BELOW_160V, description: "Lower than 160 V (printed as L2, presumably L1)" }
+      - { value: 9, name: BELOW_50V, description: "Lower than L2, 50 V" }
+      - { value: 10, name: CURRENT_FAULT, description: Current fault }
+
+devices:
+  - device_id: matismart-mt84sr
+    vendor: Matismart
+    model: MT84SR
+    description: "Smart auto-recloser: motorised open and close, automatic reclosing after a trip and over/under-voltage protection, controlled over RS-485 Modbus RTU."
+    supported_transports:
+      - MODBUS_RTU
+    default_unit_id: 1
+    blocks:
+      - block_id: parameters
+        name: "Register Definition (Section 3), Registers 0-36"
+        space: HOLDING_REGISTER
+        start_offset: 0
+        length_words: 37
+        points:
+          # Communication settings.
+          - point_id: unit_address
+            name: "Modbus Address"
+            description: "RS-485 slave address, 1-247, default 1 (Postal address). Section 2.1 gives 1-32; see the header."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 0 }
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 1, denominator: 1 }, max_value: { numerator: 247, denominator: 1 }, safety_note: "Takes effect at once: the section 4.2 example addresses the device at its new address in the very next frame" } }
+
+          - point_id: baud_rate
+            name: "Baud Rate"
+            description: "RS-485 line speed, default 2400 bps (Communication baud rate)."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { enum_ref: { type_id: baud_rate } }
+            mapping: { space: HOLDING_REGISTER, offset: 1 }
+            write: { behavior: DIRECT, constraints: { allowed_values: [1, 2, 3], safety_note: "Changing the line speed drops the connection; the document does not say whether it applies at once or after a reset" } }
+
+          - point_id: parity
+            name: "Parity"
+            description: "RS-485 parity, default even (Communication check bit)."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { enum_ref: { type_id: parity } }
+            mapping: { space: HOLDING_REGISTER, offset: 2 }
+            write: { behavior: DIRECT, constraints: { allowed_values: [1, 2, 3], safety_note: "Changing the parity drops the connection; the document does not say whether it applies at once or after a reset" } }
+
+          # Drive mechanism timing and automatic reclosing.
+          - point_id: closing_delay_compensation
+            name: "Closing Delay Compensation"
+            description: "Drive mechanism timing, 0-100 ms, default 30 (Closing delay compensation)."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 3 }
+            unit: ms
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 0, denominator: 1 }, max_value: { numerator: 100, denominator: 1 }, safety_note: "Factory-tuned mechanism timing; leave at the default unless Matismart says otherwise" } }
+
+          - point_id: breaker_delay_compensation
+            name: "Breaker Delay Compensation"
+            description: "Drive mechanism timing, 0-100 ms, default 5 (Compensation for time delay of circuit breaker)."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 4 }
+            unit: ms
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 0, denominator: 1 }, max_value: { numerator: 100, denominator: 1 }, safety_note: "Factory-tuned mechanism timing; leave at the default unless Matismart says otherwise" } }
+
+          - point_id: closing_reset_delay
+            name: "Closing Reset Delay"
+            description: "Drive mechanism timing, 0-100 ms, default 16 (Closing reset delay)."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 5 }
+            unit: ms
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 0, denominator: 1 }, max_value: { numerator: 100, denominator: 1 }, safety_note: "Factory-tuned mechanism timing; leave at the default unless Matismart says otherwise" } }
+
+          - point_id: opening_reset_delay
+            name: "Opening Reset Delay"
+            description: "Drive mechanism timing, 0-100 ms, default 16 (Splitting reset delay)."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 6 }
+            unit: ms
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 0, denominator: 1 }, max_value: { numerator: 100, denominator: 1 }, safety_note: "Factory-tuned mechanism timing; leave at the default unless Matismart says otherwise" } }
+
+          - point_id: reclose_stabilization_time
+            name: "Reclose Stabilisation Time"
+            description: "Automatic reclosing stabilisation time, 10-600 s, default 30 (Automatic overlap stabilization). The document gives no further detail; on reclosers this is usually how long the breaker must stay closed before the reclosing cycle counts as successful."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 7 }
+            unit: s
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 10, denominator: 1 }, max_value: { numerator: 600, denominator: 1 } } }
+
+          - point_id: reclose_delay
+            name: "Reclose Delay"
+            description: "Delay before an automatic reclose, 1-60 s, default 10 (Automatic overlap delay)."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 8 }
+            unit: s
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 1, denominator: 1 }, max_value: { numerator: 60, denominator: 1 } } }
+
+          - point_id: auto_reclose_enable
+            name: "Automatic Reclosing Enabled"
+            description: "Automatic reclosing on (1) or off (0), default on (Enable auto-replace)."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: BOOL }
+            mapping: { space: HOLDING_REGISTER, offset: 9 }
+            write: { behavior: DIRECT, constraints: { allowed_values: [0, 1], safety_note: "On by default: the breaker closes again by itself after a trip" } }
+
+          # State.
+          - point_id: operation_mode
+            name: "Operation Mode"
+            description: "Current operating mode, default automatic (Device operation mode). Read-only; the document does not say how the mode is changed."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { enum_ref: { type_id: operation_mode } }
+            mapping: { space: HOLDING_REGISTER, offset: 10 }
+            measurand: { base_quantity: device_status }
+
+          - point_id: fault_count_a
+            name: "Fault Count A"
+            description: "Fault counter, default 0 (Current fault count). Register 12 has the same name; see the header."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 11 }
+
+          - point_id: fault_count_b
+            name: "Fault Count B"
+            description: "Fault counter, default 0 (Current fault count). Register 11 has the same name; see the header."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 12 }
+
+          - point_id: display_status
+            name: "Display Status"
+            description: "Indicator lamp pattern (Display status). Writable, but the document does not say what a write does."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { enum_ref: { type_id: display_status } }
+            mapping: { space: HOLDING_REGISTER, offset: 13 }
+            write: { behavior: DIRECT, constraints: { allowed_values: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] } }
+
+          - point_id: locked
+            name: "Locked"
+            description: "1 when the device is locked, 0 when unlocked (Lock status: 0 Unlocked, 1 padlock). Set through register 17."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { primitive: BOOL }
+            mapping: { space: HOLDING_REGISTER, offset: 14 }
+            measurand: { base_quantity: device_status }
+
+          - point_id: position_sensors
+            name: "Position Sensors"
+            description: "Hall-effect position sensors of the drive mechanism, a bit is 1 when its sensor is triggered (Position Hall). Bit 0 Split Hall (open position), bit 1 Reset Hall, bit 2 Closed Hall (closed position); bits 3-15 are undefined."
+            access: READ_ONLY
+            storage_type: U16
+            value_type:
+              flags:
+                bits:
+                  "0": open_position
+                  "1": reset_position
+                  "2": closed_position
+            mapping: { space: HOLDING_REGISTER, offset: 15 }
+            measurand: { base_quantity: device_status }
+
+          - point_id: reclosing_state
+            name: "Reclosing State"
+            description: "Breaker position, operating mode and the cause of the last change (Reclosing state). The breaker is closed at 10, 11, 12 and 30 and open at 1, 2 and 20. Section 4.2 reads this register to check the result of a command."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { enum_ref: { type_id: reclosing_state } }
+            mapping: { space: HOLDING_REGISTER, offset: 16 }
+            measurand: { base_quantity: device_status }
+
+          # Control.
+          - point_id: breaker_control
+            name: "Breaker Control"
+            description: "Open (1), close (2), lock (3) or unlock (4) the breaker (Control open/close). Write-only. Section 4.2 frames at address 1: open 01 06 00 11 00 01 18 0F, close 01 06 00 11 00 02 58 0E. The open_breaker, close_breaker, lock_breaker and unlock_breaker commands wrap each write with a check of the result."
+            access: COMMAND
+            storage_type: U16
+            value_type: { enum_ref: { type_id: breaker_command } }
+            mapping: { space: HOLDING_REGISTER, offset: 17 }
+            write: { behavior: COMMAND_TRIGGER, constraints: { allowed_values: [1, 2, 3, 4], safety_note: "Close (2) energises everything downstream. The document does not say whether commands are refused while locked or in manual mode" } }
+
+          - point_id: system_reset
+            name: "System Reset"
+            description: "Write 2020 to reset the system (State control: 2020 System reset). Read as decimal 2020 (0x07E4); see the header for the hexadecimal reading, 0x2020."
+            access: COMMAND
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 18 }
+            write: { behavior: COMMAND_TRIGGER, constraints: { allowed_values: [2020], safety_note: "What a reset does to the breaker position is not documented; try it first with the load isolated" } }
+
+          # Voltage protection and measurements.
+          - point_id: chip_supply_voltage
+            name: "Chip Supply Voltage"
+            description: "Supply voltage of the controller chip (Chip system voltage)."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 19 }
+            unit: mV
+
+          - point_id: voltage_protection_enable
+            name: "Voltage Protection Enabled"
+            description: "Over/under-voltage protection on (1) or off (0), default on (OUPA enable)."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: BOOL }
+            mapping: { space: HOLDING_REGISTER, offset: 20 }
+            write: { behavior: DIRECT, constraints: { allowed_values: [0, 1] } }
+
+          - point_id: voltage_recovery_time
+            name: "Voltage Recovery Time"
+            description: "Default 30 s (Voltage recovery time). No range is documented. Section 4.1's recovery events suggest this is how long the voltage must be back in range before the breaker closes again."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 21 }
+            unit: s
+            write: { behavior: DIRECT }
+
+          - point_id: nominal_voltage
+            name: "Nominal Supply Voltage"
+            description: "Default 230 V (Input power supply voltage). No range is documented."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 22 }
+            unit: V
+            write: { behavior: DIRECT }
+
+          - point_id: nominal_frequency
+            name: "Nominal Supply Frequency"
+            description: "Default 50 Hz (Input power frequency). No range is documented."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 23 }
+            unit: Hz
+            write: { behavior: DIRECT }
+
+          - point_id: voltage_protection_state
+            name: "Voltage Protection State"
+            description: "Over/under-voltage protection state (OUPA state). Values transcribed as printed; see the header."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { enum_ref: { type_id: voltage_protection_state } }
+            mapping: { space: HOLDING_REGISTER, offset: 24 }
+            measurand: { base_quantity: alarm_status }
+
+          - point_id: high_voltage_value
+            name: "High Voltage Value"
+            description: "High voltage value (High voltage value). Whether this is a recorded maximum or a protection threshold is not documented."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 25 }
+            unit: V
+
+          - point_id: low_voltage_value
+            name: "Low Voltage Value"
+            description: "Low voltage value (Low voltage). Whether this is a recorded minimum or a protection threshold is not documented."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 26 }
+            unit: V
+
+          - point_id: voltage_a
+            name: "Voltage Phase A"
+            description: "Phase A voltage in whole volts (A phase voltage)."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { primitive: DECIMAL }
+            mapping: { space: HOLDING_REGISTER, offset: 27 }
+            unit: V
+            measurand: { base_quantity: voltage, phase_ref: L1_N }
+
+          - point_id: voltage_b
+            name: "Voltage Phase B"
+            description: "Phase B voltage in whole volts (B phase voltage)."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { primitive: DECIMAL }
+            mapping: { space: HOLDING_REGISTER, offset: 28 }
+            unit: V
+            measurand: { base_quantity: voltage, phase_ref: L2_N }
+
+          - point_id: voltage_c
+            name: "Voltage Phase C"
+            description: "Phase C voltage in whole volts (C phase voltage)."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { primitive: DECIMAL }
+            mapping: { space: HOLDING_REGISTER, offset: 29 }
+            unit: V
+            measurand: { base_quantity: voltage, phase_ref: L3_N }
+
+          # Unsolicited reporting.
+          - point_id: unsolicited_reports_enable
+            name: "Unsolicited Reports Enabled"
+            description: "Unsolicited function code 0x07 status reports on (1) or off (0), default on (Enable proactive reporting). This profile assumes 0; see the header."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: BOOL }
+            mapping: { space: HOLDING_REGISTER, offset: 30 }
+            write: { behavior: DIRECT, constraints: { allowed_values: [0, 1], safety_note: "Keep at 0 on a polled bus: while on, the device transmits without being asked and collides with the master's traffic" } }
+
+          - point_id: report_status
+            name: "Report Status"
+            description: "State of the unsolicited reporting, default 0 (Report status). No values are documented."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 31 }
+
+          # System information.
+          - point_id: software_id
+            name: "Software Identification Number"
+            description: "Software identification number. The document prints unit S for it, which is dropped here."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 32 }
+
+          - point_id: run_time_hours
+            name: "Run Time Hours"
+            description: "System run time in hours (During system operation)."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 33 }
+            unit: h
+
+          - point_id: run_time_seconds
+            name: "Run Time Seconds"
+            description: "System run time in seconds (System operation seconds). Whether it combines with register 33 is not documented."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 34 }
+            unit: s
+
+          - point_id: countdown
+            name: "System Countdown"
+            description: "System countdown (System count-down). The document does not say what it counts down to; the time left before the next automatic close is the likely reading."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 35 }
+            unit: s
+
+          - point_id: sampling_period
+            name: "Sampling Period"
+            description: "Measurement sampling period (Sampling period)."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 36 }
+            unit: ms
+
+      # Registers 37-39 are not in the document's table.
+      - block_id: identity
+        name: "Chip UID (Register 40)"
+        space: HOLDING_REGISTER
+        start_offset: 40
+        length_words: 6
+        points:
+          - point_id: chip_uid
+            name: "Chip UID"
+            description: "12-byte unique ID of the controller chip, six registers (Slug UID). Almost certainly the microcontroller's 96-bit unique ID; the byte order within it is not documented."
+            access: READ_ONLY
+            storage_type: BYTES_RAW
+            value_type: { primitive: BYTES }
+            mapping: { space: HOLDING_REGISTER, offset: 40, length_words: 6, byte_order: BIG_ENDIAN, word_order: WORD_BIG_ENDIAN }
+
+    commands:
+      # Register 17 takes the command and register 16 reports the outcome;
+      # section 4.2 follows its open and close frames with a read of register 16
+      # in the same way. Open and close accept only the automatic-mode states as
+      # confirmation, because the document gives no command-driven state for
+      # manual mode. The poll timings are this profile's choice, not documented.
+      - command_id: open_breaker
+        name: "Open Breaker"
+        description: "Write 1 (open) to register 17, then poll register 16 until it reports an automatic-mode open state: 1 (open after a trip) or 2 (opened by command). Times out if the device is in manual mode or reports equipment failure (0)."
+        steps:
+          - name: open
+            write: { trigger: { point_id: breaker_control, value: 1 } }
+          - name: wait_open
+            poll:
+              point_id: reclosing_state
+              until: { op: RANGE, min: 1, max: 2 }
+              interval_ms: 500
+              timeout_ms: 10000
+        results:
+          - field: reclosing_state
+            from: reclosing_state
+            enum_ref: { type_id: reclosing_state }
+
+      - command_id: close_breaker
+        name: "Close Breaker"
+        description: "Write 2 (close) to register 17, then poll register 16 until it reports an automatic-mode closed state: 10, 11 or 12. Closing energises everything downstream. Times out if the device is in manual mode, reports equipment failure (0), or trips straight back to 1."
+        steps:
+          - name: close
+            write: { trigger: { point_id: breaker_control, value: 2 } }
+          - name: wait_closed
+            poll:
+              point_id: reclosing_state
+              until: { op: RANGE, min: 10, max: 12 }
+              interval_ms: 500
+              timeout_ms: 10000
+        results:
+          - field: reclosing_state
+            from: reclosing_state
+            enum_ref: { type_id: reclosing_state }
+
+      - command_id: lock_breaker
+        name: "Lock Breaker"
+        description: "Write 3 (lock) to register 17, then poll register 14 until it reads 1 (locked). What a lock prevents is not documented."
+        steps:
+          - name: lock
+            write: { trigger: { point_id: breaker_control, value: 3 } }
+          - name: wait_locked
+            poll:
+              point_id: locked
+              until: { op: EQ, value: 1 }
+              interval_ms: 500
+              timeout_ms: 5000
+        results:
+          - field: locked
+            from: locked
+            value_type: { primitive: BOOL }
+
+      - command_id: unlock_breaker
+        name: "Unlock Breaker"
+        description: "Write 4 (unlock) to register 17, then poll register 14 until it reads 0 (unlocked)."
+        steps:
+          - name: unlock
+            write: { trigger: { point_id: breaker_control, value: 4 } }
+          - name: wait_unlocked
+            poll:
+              point_id: locked
+              until: { op: EQ, value: 0 }
+              interval_ms: 500
+              timeout_ms: 5000
+        results:
+          - field: locked
+            from: locked
+            value_type: { primitive: BOOL }

@@ -741,3 +741,26 @@ devices:
   - frequency
   - energy_active
   - energy_reactive
+- vendor: Matismart
+  model: MT84SR (smart auto-recloser)
+  category: switchgear
+  doc_id: matismart.mt84sr
+  profile: switchgear/matismart-mt84sr/matismart-mt84sr.moddef.yaml
+  transports:
+  - MODBUS_RTU
+  points: 38
+  status: vendor-confirmed
+  source: 'Shanghai Matis Electric (matismart) "The MT84SR Recloser of Matis: Communication
+    Protocol" V1.6 (2021-02-22). The whole section 3 register table: serial settings, drive
+    mechanism timing, automatic reclosing settings, operating mode, the two fault counters, lamp,
+    lock and Hall position-sensor status, the decimal-coded reclosing state, the open/close/lock
+    control and reset registers, over/under-voltage protection settings and state, phase voltages,
+    run time and the 12-byte chip UID, plus open, close, lock and unlock commands that poll for the
+    result. The unsolicited function code 0x07 reports (section 4.1), the answered broadcast reads
+    and the "compatible" 0x05 coil and 0x03F2 frames (section 4.2) have no ModDef construct and are
+    described in the header instead; the profile assumes reports are switched off (register 30 = 0)'
+  source_url: https://matismart.com/wp-content/uploads/2025/12/Communication-Protocol-for-Smart-Auto-Recloser-MT84SR-EN.pdf
+  measurands:
+  - voltage
+  - device_status
+  - alarm_status
