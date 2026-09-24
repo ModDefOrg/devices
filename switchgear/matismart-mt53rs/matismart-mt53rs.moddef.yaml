@@ -1,0 +1,742 @@
+# Source: matismart (Shanghai Matis Electric Co., Ltd.), "Smart Recloser-MT53RS
+# ---- Modbus RTU Communication Protocol", version V1.6, dated 2026-05-26.
+# https://matismart.com/wp-content/uploads/2026/07/Communication-Protocol-for-MT53.pdf
+# Register map confirmed against the vendor document above; not yet hardware-verified.
+# Part of the ModDef blessed device registry.
+#
+# The MT53RS is a motorised smart recloser: a motor drives the breaker handle
+# open and closed, and the unit recloses automatically after a trip, up to ten
+# times, with its own wait and stabilisation time for each attempt. A physical
+# safety padlock puts it into lockout (manual). The document is a restructured
+# revision of the vendor's earlier ones (its version table runs from V1.0 in
+# 2020 to V1.6) and is much cleaner than the one behind the MT84SR profile in
+# this registry.
+#
+# Encoding notes (from sections 1 to 3):
+#   - Modbus RTU slave on RS-485. Table 2 lists only 0x03 (read holding
+#     registers) and 0x06 (write single register), so the whole map is
+#     HOLDING_REGISTER space and every setting is its own single-register write.
+#   - The register table's address column is headed "Hex Address", and rows
+#     0x0A to 0x10 repeat the decimal value in brackets. ModDef offsets are the
+#     decimal equivalents, so 0x31 is offset 49 and the chip UID at 0x46 is
+#     offset 70. The hexadecimal address is kept in a comment on every point.
+#   - Every register is a UInt16, one word, high byte first (section 2). No
+#     register is scaled. Values in the table are decimal despite section 1's
+#     "hexadecimal unless otherwise specified": ranges such as 1~3600 and the
+#     magic numbers 2020 (reset) and 2025 (upgrade mode) only make sense that
+#     way.
+#   - The register table is captioned "Table 7", a number the document also
+#     gives the exception-code table before it.
+#   - Line settings: register 0x01 defaults to 3 (9600 b/s), 0x02 to 1 (no
+#     parity) and 0x03 to 1 (one stop bit). Data bits are not stated; 8 is the
+#     Modbus RTU norm. The address and baud rate take effect as soon as they are
+#     written, the parity only after a reboot; the stop bits say neither. All
+#     four are saved through power loss.
+#   - One block covers 0x0000-0x004B. Registers 0x1E-0x30 are reserved but
+#     readable, and the document's last example reads all 76 registers
+#     (01 03 00 00 00 4C 44 3F) in one request.
+#   - Broadcast (the document's "Additional Features"). Only while the padlock
+#     is pulled (register 0x0E = 1, lockout) does the unit answer address 0, and
+#     then only to read or write register 0x0000, the slave address. Outside
+#     lockout it ignores broadcasts. The document says to pull the lock on just
+#     one unit per bus at a time, since every locked-out unit answers.
+#     Examples: 00 03 00 00 00 01 85 DB reads the address (reply 01 03 02 00 01
+#     79 84); 00 06 00 00 00 02 09 DA sets it to 2, and the reply comes back
+#     from the new address (02 06 00 00 00 02 08 38). Standard Modbus never
+#     replies to a broadcast.
+#   - All seven example frames in the document carry valid CRCs.
+#
+# Interpretation notes -- where the document is unclear and this profile had to
+# decide. Each is worth confirming on hardware:
+#   - The example reply to the 30-register read (01 03 00 00 00 1E C5 C2) has
+#     values this table does not allow: baud code 4, 0 in register 0x12,
+#     800 ms in register 0x14 (range 1-300), and 0 in registers 0x1A and 0x1B
+#     (range 1-3600). The frame is internally consistent, so it probably came
+#     from a real unit on other firmware (it reports firmware version 994 in
+#     register 0x09). The table is followed here.
+#   - Register 0x01 lists 9600 b/s for both code 0 and code 3.
+#   - Register 0x12 reads "1-2: Enable RS485 Control Opening/Closing; 3:
+#     Disabled". Both 1 and 2 are taken as enabled, since the document does not
+#     tell them apart. This register gates the control register 0x11.
+#   - Register 0x13 (allowed number of reclosings) is marked R, but its value
+#     text describes a setting ("configuration is invalid and not saved" on
+#     units without auto-reclosing). Modelled READ_ONLY as marked. If a write is
+#     accepted on hardware it should become READ_WRITE.
+#   - Registers 0x0A and 0x13 apply only to units with auto-reclosing. On units
+#     without it, they accept a value but do nothing and forget it on power loss.
+#   - Register 0x14's default is printed "30/45/60/70" ms. It presumably depends
+#     on the unit, but the document does not say which unit gets which value.
+#     Register 0x15 defaults to 0 although its range is 1-300, so its minimum is
+#     taken as 0 here, which lets the factory value be written back.
+#   - Registers 0x06 and 0x07 are "System Clock (High Word)" and "(Low Word)",
+#     but their units are printed H and S. That reads as either one 32-bit
+#     counter split into two words or an hours register and a seconds register.
+#     They are modelled as the two documented words with the printed units.
+#   - Register 0x0F (position Hall sensors): bits 0 to 2, "Opening Hall",
+#     "Reset Hall" and "Closing Hall", are taken as the open, reset and closed
+#     positions of the mechanism, and bit 3 is a motor fault. The open_breaker
+#     and close_breaker commands confirm their result on these bits.
+#   - Register 0x10 bit 11 is "External Opening (includes manual closing and
+#     tripping)"; "closing" there is presumably "opening". Bit 3 is "Command
+#     Lockout / Lock", although register 0x11 documents only open and close, and
+#     register 0x1C times a locking motor. No lock command is documented.
+#   - The 12-byte chip UID at 0x46-0x4B has data type "HEX" and no stated byte
+#     order. It is read as six words, high byte first.
+#   - Registers 0x04 (reset, 2020) and 0x05 (upgrade mode, 2025) are marked R/W,
+#     and register 0x11 is R/W with a read value that "is always 0". All three
+#     are triggers, so they are modelled as COMMAND points.
+#
+# Safety:
+#   - Closing energises everything downstream. Auto-reclosing (0x0A) is on by
+#     default and makes up to three attempts (0x13) after waits of 10, 60 and
+#     300 s (0x32-0x34). The document does not say whether lockout (0x0E = 1)
+#     blocks remote and automatic closing, so isolate the supply before working
+#     downstream.
+#   - Writing 2025 to register 0x05 puts the unit into firmware-upgrade mode.
+#     The document says nothing about how it leaves that mode.
+#   - The four motor compensation times (0x14-0x17) are factory-calibrated;
+#     the document says to use them "with caution".
+#   - Modbus RTU has no authentication. Anything on the RS-485 segment can open
+#     or close the breaker unless register 0x12 is set to 3, so keep the bus
+#     physically isolated or behind a gateway that filters writes.
+
+doc_id: matismart.mt53rs
+name: Matismart MT53RS Smart Recloser
+version: 1.0.0
+
+imports:
+  - uri: moddef:stdlib:measurands:1.0.0
+
+enums:
+  - type_id: baud_rate
+    name: Baud Rate
+    description: RS-485 line speed (register 0x01)
+    values:
+      - { value: 0, name: BPS_9600_CODE_0, description: "9600 bps (the document gives 9600 for both 0 and 3)" }
+      - { value: 1, name: BPS_2400, description: 2400 bps }
+      - { value: 2, name: BPS_4800, description: 4800 bps }
+      - { value: 3, name: BPS_9600, description: "9600 bps (default)" }
+
+  - type_id: parity
+    name: Parity
+    description: RS-485 parity (register 0x02)
+    values:
+      - { value: 1, name: NONE, description: "No parity (default)" }
+      - { value: 2, name: EVEN, description: Even parity }
+      - { value: 3, name: ODD, description: Odd parity }
+
+  - type_id: stop_bits
+    name: Stop Bits
+    description: RS-485 stop bits (register 0x03)
+    values:
+      - { value: 1, name: ONE, description: "1 stop bit (default)" }
+      - { value: 2, name: TWO, description: 2 stop bits }
+
+  - type_id: display_status
+    name: Display Status
+    description: Indicator LED pattern (register 0x0C)
+    values:
+      - { value: 1, name: RED, description: Red LED solid on }
+      - { value: 2, name: GREEN, description: Green LED solid on }
+      - { value: 3, name: YELLOW, description: Yellow LED solid on }
+      - { value: 4, name: RED_FLASHING, description: Red LED flashing }
+      - { value: 5, name: GREEN_FLASHING, description: Green LED flashing }
+      - { value: 6, name: YELLOW_FLASHING, description: Yellow LED flashing }
+      - { value: 7, name: RED_RAPID_FLASHING, description: Red LED rapid flashing }
+      - { value: 8, name: GREEN_RAPID_FLASHING, description: Green LED rapid flashing }
+      - { value: 9, name: YELLOW_RAPID_FLASHING, description: Yellow LED rapid flashing }
+      - { value: 10, name: RED_GREEN_ALTERNATING, description: Red/green alternating flash }
+
+  - type_id: lockout_status
+    name: Lockout Status
+    description: Padlock / lockout state (register 0x0E)
+    values:
+      - { value: 0, name: AUTOMATIC, description: Automatic }
+      - { value: 1, name: MANUAL, description: "Manual: the safety padlock is pulled out (lockout)" }
+
+  - type_id: breaker_command
+    name: Breaker Command
+    description: Values accepted by the control register (register 0x11)
+    values:
+      - { value: 1, name: OPEN, description: Control opening }
+      - { value: 2, name: CLOSE, description: Control closing }
+
+  - type_id: rs485_control
+    name: RS-485 Control
+    description: Whether register 0x11 may open and close the breaker (register 0x12)
+    values:
+      - { value: 1, name: ENABLED_1, description: "Enabled (default; the document gives 1-2 for enabled without telling them apart)" }
+      - { value: 2, name: ENABLED_2, description: "Enabled (the document gives 1-2 for enabled without telling them apart)" }
+      - { value: 3, name: DISABLED, description: Disabled }
+
+devices:
+  - device_id: matismart-mt53rs
+    vendor: Matismart
+    model: MT53RS
+    description: "Motorised smart recloser: remote open and close, and up to ten automatic reclose attempts with per-attempt wait and stabilisation times, over RS-485 Modbus RTU."
+    supported_transports:
+      - MODBUS_RTU
+    default_unit_id: 1
+    blocks:
+      - block_id: registers
+        name: "Modbus Registers (Section 3), 0x0000-0x004B"
+        space: HOLDING_REGISTER
+        start_offset: 0
+        length_words: 76
+        points:
+          # Communication and system.
+          - point_id: unit_address
+            name: "Modbus Address"
+            description: "RS-485 slave address, 1-247, default 1 (Communication Address). Saved through power loss."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 0 } # 0x0000
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 1, denominator: 1 }, max_value: { numerator: 247, denominator: 1 }, safety_note: "Takes effect immediately; the reply to the write already comes from the new address" } }
+
+          - point_id: baud_rate
+            name: "Baud Rate"
+            description: "RS-485 line speed, default 9600 bps. Saved through power loss."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { enum_ref: { type_id: baud_rate } }
+            mapping: { space: HOLDING_REGISTER, offset: 1 } # 0x0001
+            write: { behavior: DIRECT, constraints: { allowed_values: [0, 1, 2, 3], safety_note: "Takes effect immediately, so the master has to follow straight away" } }
+
+          - point_id: parity
+            name: "Parity"
+            description: "RS-485 parity, default none. Saved through power loss."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { enum_ref: { type_id: parity } }
+            mapping: { space: HOLDING_REGISTER, offset: 2 } # 0x0002
+            write: { behavior: DIRECT, constraints: { allowed_values: [1, 2, 3], safety_note: "Takes effect only after a reboot (register 0x04 or a power cycle)" } }
+
+          - point_id: stop_bits
+            name: "Stop Bits"
+            description: "RS-485 stop bits, default 1."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { enum_ref: { type_id: stop_bits } }
+            mapping: { space: HOLDING_REGISTER, offset: 3 } # 0x0003
+            write: { behavior: DIRECT, constraints: { allowed_values: [1, 2], safety_note: "Changing the stop bits drops the connection; the document does not say when the change applies" } }
+
+          - point_id: system_reset
+            name: "System Reset"
+            description: "Write 2020 to reset and reboot the unit (System Status Control)."
+            access: COMMAND
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 4 } # 0x0004
+            write: { behavior: COMMAND_TRIGGER, constraints: { allowed_values: [2020], safety_note: "What a reboot does to the breaker position is not documented; try it first with the load isolated" } }
+
+          - point_id: upgrade_mode
+            name: "Enter Upgrade Mode"
+            description: "Write 2025 to put the unit into firmware-upgrade mode (System Upgrade Control)."
+            access: COMMAND
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 5 } # 0x0005
+            write: { behavior: COMMAND_TRIGGER, constraints: { allowed_values: [2025], safety_note: "Leaves normal operation for firmware upgrade; the document does not say how the unit returns from this mode" } }
+
+          - point_id: system_clock_high
+            name: "System Clock High Word"
+            description: "System Clock (High Word), unit printed as H. Either the high word of a 32-bit counter or an hours count; see the header."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 6 } # 0x0006
+            unit: h
+
+          - point_id: system_clock_low
+            name: "System Clock Low Word"
+            description: "System Clock (Low Word), unit printed as S. Either the low word of a 32-bit counter or a seconds count; see the header."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 7 } # 0x0007
+            unit: s
+
+          - point_id: hardware_id
+            name: "Hardware ID"
+            description: "Hardware identification number."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 8 } # 0x0008
+
+          - point_id: firmware_version
+            name: "Firmware Version"
+            description: "Firmware version number."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 9 } # 0x0009
+
+          # Automatic reclosing and state.
+          - point_id: auto_reclose_enable
+            name: "Automatic Reclosing Enabled"
+            description: "Automatic reclosing on (1) or off (0), default on (Auto-Reclose Enable). Saved through power loss. On units without auto-reclosing a written value does nothing and is not saved."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: BOOL }
+            mapping: { space: HOLDING_REGISTER, offset: 10 } # 0x000A
+            write: { behavior: DIRECT, constraints: { allowed_values: [0, 1], safety_note: "On by default: the breaker closes again by itself after a trip" } }
+
+          - point_id: auto_reclose_countdown
+            name: "Automatic Reclose Countdown"
+            description: "Time left before the next automatic reclose attempt (Auto-Reclose Countdown)."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 11 } # 0x000B
+            unit: s
+
+          - point_id: display_status
+            name: "Display Status"
+            description: "Indicator LED pattern."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { enum_ref: { type_id: display_status } }
+            mapping: { space: HOLDING_REGISTER, offset: 12 } # 0x000C
+
+          - point_id: aux_output_active
+            name: "AUX Output Active"
+            description: "1 when the AUX output is active (AUX conducting), 0 when there is no output (AUX disconnected), default 0 (AUX Output Status)."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { primitive: BOOL }
+            mapping: { space: HOLDING_REGISTER, offset: 13 } # 0x000D
+            measurand: { base_quantity: device_status }
+
+          - point_id: lockout_status
+            name: "Lockout Status"
+            description: "Automatic, or manual when the safety padlock is pulled out (Padlock / Lockout Status). Broadcast addressing works only in manual."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { enum_ref: { type_id: lockout_status } }
+            mapping: { space: HOLDING_REGISTER, offset: 14 } # 0x000E
+            measurand: { base_quantity: device_status }
+
+          - point_id: position_sensors
+            name: "Position Sensors"
+            description: "Hall-effect position sensors of the drive mechanism, a bit is 1 when its sensor is triggered (Position Hall). Bit 0 Opening Hall (open position), bit 1 Reset Hall, bit 2 Closing Hall (closed position), bit 3 motor fault."
+            access: READ_ONLY
+            storage_type: U16
+            value_type:
+              flags:
+                bits:
+                  "0": open_position
+                  "1": reset_position
+                  "2": closed_position
+                  "3": motor_fault
+            mapping: { space: HOLDING_REGISTER, offset: 15 } # 0x000F
+            measurand: { base_quantity: device_status }
+
+          - point_id: recloser_status
+            name: "Recloser Status"
+            description: "What the recloser has done, one bit per condition. Bits 7-9 are reserved. Bit 11 is printed as \"External Opening (includes manual closing and tripping)\"; see the header."
+            access: READ_ONLY
+            storage_type: U16
+            value_type:
+              flags:
+                bits:
+                  "0": fault
+                  "1": command_opening
+                  "2": command_closing
+                  "3": command_lockout
+                  "4": command_reset
+                  "5": initialization_opening
+                  "6": auto_reclosing_or_initialization_closing
+                  "10": manual_closing
+                  "11": external_opening
+            mapping: { space: HOLDING_REGISTER, offset: 16 } # 0x0010
+            measurand: { base_quantity: device_status }
+
+          - point_id: breaker_control
+            name: "Breaker Control"
+            description: "Open (1) or close (2) the breaker (Control Opening/Closing). Reads back as 0. Only acts while register 0x12 allows RS-485 control. The open_breaker and close_breaker commands wrap each write with a check of the result."
+            access: COMMAND
+            storage_type: U16
+            value_type: { enum_ref: { type_id: breaker_command } }
+            mapping: { space: HOLDING_REGISTER, offset: 17 } # 0x0011
+            write: { behavior: COMMAND_TRIGGER, constraints: { allowed_values: [1, 2], safety_note: "Close (2) energises everything downstream" } }
+
+          - point_id: rs485_control_enable
+            name: "RS-485 Control Enable"
+            description: "Whether register 0x11 may open and close the breaker, default 1 (RS485 Control Opening/Closing Enable)."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { enum_ref: { type_id: rs485_control } }
+            mapping: { space: HOLDING_REGISTER, offset: 18 } # 0x0012
+            write: { behavior: DIRECT, constraints: { allowed_values: [1, 2, 3] } }
+
+          - point_id: allowed_reclosings
+            name: "Allowed Number of Reclosings"
+            description: "Automatic reclose attempts allowed, 0 (disabled) to 10, default 3. Marked read-only although the text describes a setting; see the header."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 19 } # 0x0013
+
+          # Drive motor timing.
+          - point_id: closing_motor_compensation
+            name: "Closing Motor Compensation Time"
+            description: "Closing motor operation compensation time, 1-300 ms. Factory-calibrated; the default is printed 30/45/60/70."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 20 } # 0x0014
+            unit: ms
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 1, denominator: 1 }, max_value: { numerator: 300, denominator: 1 }, safety_note: "Factory-calibrated; the document says to use it with caution" } }
+
+          - point_id: opening_motor_compensation
+            name: "Opening Motor Compensation Time"
+            description: "Opening motor operation compensation time, default 0 ms. Factory-calibrated. The range is printed 1-300; 0 is allowed here because it is the default."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 21 } # 0x0015
+            unit: ms
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 0, denominator: 1 }, max_value: { numerator: 300, denominator: 1 }, safety_note: "Factory-calibrated; the document says to use it with caution" } }
+
+          - point_id: closing_reset_motor_compensation
+            name: "Closing Reset Motor Compensation Time"
+            description: "Closing reset motor operation compensation time, 1-300 ms, default 30. Factory-calibrated."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 22 } # 0x0016
+            unit: ms
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 1, denominator: 1 }, max_value: { numerator: 300, denominator: 1 }, safety_note: "Factory-calibrated; the document says to use it with caution" } }
+
+          - point_id: opening_reset_motor_compensation
+            name: "Opening Reset Motor Compensation Time"
+            description: "Opening reset motor operation compensation time, 1-300 ms, default 20. Factory-calibrated."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 23 } # 0x0017
+            unit: ms
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 1, denominator: 1 }, max_value: { numerator: 300, denominator: 1 }, safety_note: "Factory-calibrated; the document says to use it with caution" } }
+
+          - point_id: closing_motor_time
+            name: "Closing Motor Operation Time"
+            description: "How long the motor ran for the closing movement, 1-3600 ms."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 24 } # 0x0018
+            unit: ms
+
+          - point_id: opening_motor_time
+            name: "Opening Motor Operation Time"
+            description: "How long the motor ran for the opening movement, 1-3600 ms."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 25 } # 0x0019
+            unit: ms
+
+          - point_id: closing_reset_motor_time
+            name: "Closing Reset Motor Operation Time"
+            description: "How long the motor ran for the reset movement after closing, 1-3600 ms."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 26 } # 0x001A
+            unit: ms
+
+          - point_id: opening_reset_motor_time
+            name: "Opening Reset Motor Operation Time"
+            description: "How long the motor ran for the reset movement after opening, 1-3600 ms."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 27 } # 0x001B
+            unit: ms
+
+          - point_id: locking_motor_time
+            name: "Locking Motor Operation Time"
+            description: "How long the motor ran for the locking movement, 1-3600 ms."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 28 } # 0x001C
+            unit: ms
+
+          - point_id: unlocking_motor_time
+            name: "Unlocking Motor Operation Time"
+            description: "How long the motor ran for the unlocking movement, 1-3600 ms."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 29 } # 0x001D
+            unit: ms
+
+          # 0x1E-0x30 reserved.
+
+          # Reclose cycle.
+          - point_id: tripping_count
+            name: "Current Cycle Trip Count"
+            description: "Trips in the current reclose cycle (Current Cycled Tripping Count). Goes up by 1 on each trip and resets to 0 on initialization closing, manual closing, RS-485 control closing, or once the breaker has stayed closed for the stabilisation time."
+            access: READ_ONLY
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 49 } # 0x0031
+
+          - point_id: reclose_1_wait_time
+            name: "Reclose 1 Wait Time"
+            description: "Wait before the 1st automatic reclose attempt, 1-3600 s, default 10."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 50 } # 0x0032
+            unit: s
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 1, denominator: 1 }, max_value: { numerator: 3600, denominator: 1 } } }
+
+          - point_id: reclose_2_wait_time
+            name: "Reclose 2 Wait Time"
+            description: "Wait before the 2nd automatic reclose attempt, 1-3600 s, default 60."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 51 } # 0x0033
+            unit: s
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 1, denominator: 1 }, max_value: { numerator: 3600, denominator: 1 } } }
+
+          - point_id: reclose_3_wait_time
+            name: "Reclose 3 Wait Time"
+            description: "Wait before the 3rd automatic reclose attempt, 1-3600 s, default 300."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 52 } # 0x0034
+            unit: s
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 1, denominator: 1 }, max_value: { numerator: 3600, denominator: 1 } } }
+
+          - point_id: reclose_4_wait_time
+            name: "Reclose 4 Wait Time"
+            description: "Wait before the 4th automatic reclose attempt, 1-3600 s, default 900."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 53 } # 0x0035
+            unit: s
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 1, denominator: 1 }, max_value: { numerator: 3600, denominator: 1 } } }
+
+          - point_id: reclose_5_wait_time
+            name: "Reclose 5 Wait Time"
+            description: "Wait before the 5th automatic reclose attempt, 1-3600 s, default 900."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 54 } # 0x0036
+            unit: s
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 1, denominator: 1 }, max_value: { numerator: 3600, denominator: 1 } } }
+
+          - point_id: reclose_6_wait_time
+            name: "Reclose 6 Wait Time"
+            description: "Wait before the 6th automatic reclose attempt, 1-3600 s, default 900."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 55 } # 0x0037
+            unit: s
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 1, denominator: 1 }, max_value: { numerator: 3600, denominator: 1 } } }
+
+          - point_id: reclose_7_wait_time
+            name: "Reclose 7 Wait Time"
+            description: "Wait before the 7th automatic reclose attempt, 1-3600 s, default 900."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 56 } # 0x0038
+            unit: s
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 1, denominator: 1 }, max_value: { numerator: 3600, denominator: 1 } } }
+
+          - point_id: reclose_8_wait_time
+            name: "Reclose 8 Wait Time"
+            description: "Wait before the 8th automatic reclose attempt, 1-3600 s, default 900."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 57 } # 0x0039
+            unit: s
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 1, denominator: 1 }, max_value: { numerator: 3600, denominator: 1 } } }
+
+          - point_id: reclose_9_wait_time
+            name: "Reclose 9 Wait Time"
+            description: "Wait before the 9th automatic reclose attempt, 1-3600 s, default 900."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 58 } # 0x003A
+            unit: s
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 1, denominator: 1 }, max_value: { numerator: 3600, denominator: 1 } } }
+
+          - point_id: reclose_10_wait_time
+            name: "Reclose 10 Wait Time"
+            description: "Wait before the 10th automatic reclose attempt, 1-3600 s, default 900."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 59 } # 0x003B
+            unit: s
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 1, denominator: 1 }, max_value: { numerator: 3600, denominator: 1 } } }
+
+          - point_id: reclose_1_stabilization_time
+            name: "Reclose 1 Stabilisation Time"
+            description: "How long the breaker must stay closed after the 1st automatic reclose for the cycle to count as stable, which resets the trip count; 1-3600 s, default 900."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 60 } # 0x003C
+            unit: s
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 1, denominator: 1 }, max_value: { numerator: 3600, denominator: 1 } } }
+
+          - point_id: reclose_2_stabilization_time
+            name: "Reclose 2 Stabilisation Time"
+            description: "Stabilisation time after the 2nd automatic reclose, 1-3600 s, default 900."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 61 } # 0x003D
+            unit: s
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 1, denominator: 1 }, max_value: { numerator: 3600, denominator: 1 } } }
+
+          - point_id: reclose_3_stabilization_time
+            name: "Reclose 3 Stabilisation Time"
+            description: "Stabilisation time after the 3rd automatic reclose, 1-3600 s, default 900."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 62 } # 0x003E
+            unit: s
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 1, denominator: 1 }, max_value: { numerator: 3600, denominator: 1 } } }
+
+          - point_id: reclose_4_stabilization_time
+            name: "Reclose 4 Stabilisation Time"
+            description: "Stabilisation time after the 4th automatic reclose, 1-3600 s, default 900."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 63 } # 0x003F
+            unit: s
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 1, denominator: 1 }, max_value: { numerator: 3600, denominator: 1 } } }
+
+          - point_id: reclose_5_stabilization_time
+            name: "Reclose 5 Stabilisation Time"
+            description: "Stabilisation time after the 5th automatic reclose, 1-3600 s, default 900."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 64 } # 0x0040
+            unit: s
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 1, denominator: 1 }, max_value: { numerator: 3600, denominator: 1 } } }
+
+          - point_id: reclose_6_stabilization_time
+            name: "Reclose 6 Stabilisation Time"
+            description: "Stabilisation time after the 6th automatic reclose, 1-3600 s, default 900."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 65 } # 0x0041
+            unit: s
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 1, denominator: 1 }, max_value: { numerator: 3600, denominator: 1 } } }
+
+          - point_id: reclose_7_stabilization_time
+            name: "Reclose 7 Stabilisation Time"
+            description: "Stabilisation time after the 7th automatic reclose, 1-3600 s, default 900."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 66 } # 0x0042
+            unit: s
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 1, denominator: 1 }, max_value: { numerator: 3600, denominator: 1 } } }
+
+          - point_id: reclose_8_stabilization_time
+            name: "Reclose 8 Stabilisation Time"
+            description: "Stabilisation time after the 8th automatic reclose, 1-3600 s, default 900."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 67 } # 0x0043
+            unit: s
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 1, denominator: 1 }, max_value: { numerator: 3600, denominator: 1 } } }
+
+          - point_id: reclose_9_stabilization_time
+            name: "Reclose 9 Stabilisation Time"
+            description: "Stabilisation time after the 9th automatic reclose, 1-3600 s, default 900."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 68 } # 0x0044
+            unit: s
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 1, denominator: 1 }, max_value: { numerator: 3600, denominator: 1 } } }
+
+          - point_id: reclose_10_stabilization_time
+            name: "Reclose 10 Stabilisation Time"
+            description: "Stabilisation time after the 10th automatic reclose, 1-3600 s, default 900."
+            access: READ_WRITE
+            storage_type: U16
+            value_type: { primitive: UINT32 }
+            mapping: { space: HOLDING_REGISTER, offset: 69 } # 0x0045
+            unit: s
+            write: { behavior: DIRECT, constraints: { min_value: { numerator: 1, denominator: 1 }, max_value: { numerator: 3600, denominator: 1 } } }
+
+          # Identity.
+          - point_id: chip_uid
+            name: "Chip UID"
+            description: "12-byte product unique identifier held by the controller chip, six registers (Chip UID). The byte order within it is not documented."
+            access: READ_ONLY
+            storage_type: BYTES_RAW
+            value_type: { primitive: BYTES }
+            mapping: { space: HOLDING_REGISTER, offset: 70, length_words: 6, byte_order: BIG_ENDIAN, word_order: WORD_BIG_ENDIAN } # 0x0046-0x004B
+
+    commands:
+      # Register 0x11 takes the command. Its read-back is always 0, so each
+      # command confirms the movement on the Hall position sensors in 0x0F with
+      # a single-bit MASK test. The reset sensor (bit 1) may be set at the same
+      # time, which the mask ignores. Each motor movement is documented as up to
+      # 3600 ms (0x18-0x1D) and a close can take a reset movement first, so the
+      # timeout allows 10 s; the poll timings are this profile's choice.
+      - command_id: open_breaker
+        name: "Open Breaker"
+        description: "Write 1 (open) to register 0x11, then poll register 0x0F until the open-position sensor (bit 0) is triggered. Times out if RS-485 control is disabled in register 0x12."
+        steps:
+          - name: open
+            write: { trigger: { point_id: breaker_control, value: 1 } }
+          - name: wait_open
+            poll:
+              point_id: position_sensors
+              until: { op: MASK, mask: 1, value: 1 }
+              interval_ms: 500
+              timeout_ms: 10000
+        results:
+          - field: position_sensors
+            from: position_sensors
+            value_type: { flags: { bits: { "0": open_position, "1": reset_position, "2": closed_position, "3": motor_fault } } }
+          - field: recloser_status
+            from: recloser_status
+            value_type: { flags: { bits: { "0": fault, "1": command_opening, "2": command_closing, "3": command_lockout, "4": command_reset, "5": initialization_opening, "6": auto_reclosing_or_initialization_closing, "10": manual_closing, "11": external_opening } } }
+
+      - command_id: close_breaker
+        name: "Close Breaker"
+        description: "Write 2 (close) to register 0x11, then poll register 0x0F until the closed-position sensor (bit 2) is triggered. Closing energises everything downstream. Times out if RS-485 control is disabled in register 0x12."
+        steps:
+          - name: close
+            write: { trigger: { point_id: breaker_control, value: 2 } }
+          - name: wait_closed
+            poll:
+              point_id: position_sensors
+              until: { op: MASK, mask: 4, value: 4 }
+              interval_ms: 500
+              timeout_ms: 10000
+        results:
+          - field: position_sensors
+            from: position_sensors
+            value_type: { flags: { bits: { "0": open_position, "1": reset_position, "2": closed_position, "3": motor_fault } } }
+          - field: recloser_status
+            from: recloser_status
+            value_type: { flags: { bits: { "0": fault, "1": command_opening, "2": command_closing, "3": command_lockout, "4": command_reset, "5": initialization_opening, "6": auto_reclosing_or_initialization_closing, "10": manual_closing, "11": external_opening } } }

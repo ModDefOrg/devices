@@ -49,6 +49,7 @@ shakes out bugs in the stdlib and the codec before the registry grows.
 | Phoenix Contact EEM-EM3xx | energy-meter | The complete one: all 23 appendix tables, `COIL` alarm bits, a `DeviceVariant`, and the same measurement exposed as scaled integer, float and display register |
 | YTL DDS353H / YTL528x | energy-meter | A repeating array with a stride (the 100-entry holiday list), packed hour/minute and year/month/day config words, an eight-period time-of-use schedule, and a worked example of transcribing an unverified, half-finished source document |
 | Matismart MT84SR | switchgear | Motorised auto-recloser: open/close/lock commands confirmed by a `RANGE` poll over a decimal-coded breaker-state register, Hall position sensors as `flags`, and a vendor protocol whose unsolicited FC07 reports have no ModDef construct, so the profile documents them and assumes they are switched off |
+| Matismart MT53RS | switchgear | The same vendor's later recloser, from a much cleaner document: breaker state as bit flags rather than an enum, so open/close are confirmed by a single-bit `MASK` poll on the Hall position sensors; ten per-attempt reclose wait and stabilisation times; broadcast addressing that works only while a physical padlock is pulled |
 
 ## Encoding-pattern coverage
 
@@ -64,14 +65,15 @@ shakes out bugs in the stdlib and the codec before the registry grows.
 | U64 / S32 / wide integers | ABB B23 |
 | `STRING_ASCII` with `string_encoding` | Fronius, ABB B23 |
 | Reusable enums (`enum_ref`) | Fronius, Growatt, Victron, ABB Terra, Daikin, ABB B23 |
-| Bit fields / `flags` | Daikin, ABB B23, Matismart MT84SR |
+| Bit fields / `flags` | Daikin, ABB B23, Matismart MT84SR, Matismart MT53RS |
 | `DATETIME` | ABB B23 |
 | Write semantics + `COMMAND` | ABB Terra; R/W setpoints in Growatt, Daikin |
 | Measurand qualifiers (phase/direction/aggregation/location/accumulation) | across the set |
 | Modbus TCP + `default_unit_id` + overlay block | Victron Venus OS |
 | Composed mantissa/exponent (§14) incl. embedded decade exponent (§14.2) | Iskra WM3M4 |
-| Multi-step command procedures (§11.7): params, trigger writes, poll conditions | Bauer BSM, Iskra WM3M4, Growatt SPH, Fronius GEN24, Sigenergy SigenStor, ABB Terra AC, Eastron SDM630, Webasto Next, TECH ST-340 V2, Matismart MT84SR |
+| Multi-step command procedures (§11.7): params, trigger writes, poll conditions | Bauer BSM, Iskra WM3M4, Growatt SPH, Fronius GEN24, Sigenergy SigenStor, ABB Terra AC, Eastron SDM630, Webasto Next, TECH ST-340 V2, Matismart MT84SR, Matismart MT53RS |
 | `RANGE` poll condition (a set of acceptable end states) | Matismart MT84SR |
+| `MASK` poll condition (one bit of a status word) | Matismart MT53RS |
 | Dynamic read length (`length_ref`, §11.7.1) | Iskra WM3M4 |
 | `COIL` space (read-only alarm bits, FC01) | Phoenix Contact EEM-EM3xx |
 | Typed register sub-fields (`fields`, §13.1) over a composite write word | Phoenix Contact EEM-EM3xx |

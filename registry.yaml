@@ -764,3 +764,24 @@ devices:
   - voltage
   - device_status
   - alarm_status
+- vendor: Matismart
+  model: MT53RS (smart recloser)
+  category: switchgear
+  doc_id: matismart.mt53rs
+  profile: switchgear/matismart-mt53rs/matismart-mt53rs.moddef.yaml
+  transports:
+  - MODBUS_RTU
+  points: 52
+  status: vendor-confirmed
+  source: 'matismart "Smart Recloser-MT53RS ---- Modbus RTU Communication Protocol" V1.6
+    (2026-05-26). The whole section 3 register table, 0x0000-0x004B: serial settings, the reset and
+    upgrade-mode triggers, system clock, hardware and firmware IDs, auto-reclose enable and
+    countdown, LED, AUX output, padlock/lockout, Hall position sensors, the recloser status bits,
+    the open/close control and its RS-485 enable, the allowed number of reclosings, motor
+    compensation and operation times, the current-cycle trip count, the ten per-attempt reclose
+    wait and stabilisation times and the 12-byte chip UID, plus open and close commands confirmed
+    on the position sensors. The example reply to a 30-register read disagrees with the table in
+    five registers; the header records them and the table is followed'
+  source_url: https://matismart.com/wp-content/uploads/2026/07/Communication-Protocol-for-MT53.pdf
+  measurands:
+  - device_status
