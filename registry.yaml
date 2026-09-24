@@ -444,8 +444,7 @@ devices:
   - MODBUS_RTU
   points: 30
   status: vendor-confirmed
-  source: Carlo Gavazzi EM24-IS SFA/SFB Communication Protocol (Modbus/JBUS RTU), Revision 2.0 — /Users/suda/Projects/ModDefOrg/research/Energy
-    Meters/Carlo Gavazzi EM24 DIN Modbus Protocol.pdf
+  source: Carlo Gavazzi EM24-IS SFA/SFB Communication Protocol (Modbus/JBUS RTU), Revision 2.0
   source_url: https://www.gavazziautomation.com/fileadmin/images/PIM/OTHERSTUFF/COMPRO/EM24_IS_SFA_SFB.pdf
   measurands:
   - voltage
