@@ -65,6 +65,11 @@
 #     accepted on hardware it should become READ_WRITE.
 #   - Registers 0x0A and 0x13 apply only to units with auto-reclosing. On units
 #     without it, they accept a value but do nothing and forget it on power loss.
+#     A write is echoed and reads back normally until then, so a read-back does
+#     not prove the feature is there. To tell the versions apart, power-cycle
+#     the unit and read both: a unit with auto-reclosing keeps its settings
+#     (factory 1 and 3); one without reads 0 and 0. Seen on hardware ID 514,
+#     firmware 2024, which also read 65535 in registers 0x35-0x45.
 #   - Register 0x14's default is printed "30/45/60/70" ms. It presumably depends
 #     on the unit, but the document does not say which unit gets which value.
 #     Register 0x15 defaults to 0 although its range is 1-300, so its minimum is
@@ -78,7 +83,11 @@
 #     positions of the mechanism, and bit 3 is a motor fault. The open_breaker
 #     and close_breaker commands confirm their result on these bits.
 #   - Register 0x10 bit 11 is "External Opening (includes manual closing and
-#     tripping)"; "closing" there is presumably "opening". Bit 3 is "Command
+#     tripping)": any opening the unit did not command itself, whether the
+#     coupled breaker tripped or someone pushed the handle down. The unit has
+#     no separate trip input and cannot tell the two apart; on hardware a
+#     handle opening set this bit and incremented the trip count (0x31) the
+#     same way a trip does. Bit 3 is "Command
 #     Lockout / Lock", although register 0x11 documents only open and close, and
 #     register 0x1C times a locking motor. No lock command is documented.
 #   - The 12-byte chip UID at 0x46-0x4B has data type "HEX" and no stated byte
@@ -336,7 +345,7 @@ devices:
 
           - point_id: recloser_status
             name: "Recloser Status"
-            description: "What the recloser has done, one bit per condition. Bits 7-9 are reserved. Bit 11 is printed as \"External Opening (includes manual closing and tripping)\"; see the header."
+            description: "What the recloser has done, one bit per condition. Bits 7-9 are reserved. Bit 11, External Opening, covers both a trip of the coupled breaker and an opening by hand; the unit cannot tell them apart. See the header."
             access: READ_ONLY
             storage_type: U16
             value_type:
