@@ -72,6 +72,25 @@
 #     does not list 0x05, the reply to the coil writes is only shown in 0x06
 #     form, and register 1010 is not in the table, so none of these are modelled.
 #
+# Observed on hardware (two units on a shared bus with two MT53RS, 9600 8N1,
+# terminated and biased; none of this is in the document):
+#   - After any frame on the bus that is not addressed to it, the device
+#     ignores requests for about 0.8 s. That covers another slave's reply, a
+#     request to another address (even one where nothing is connected), and
+#     another MT84SR's traffic. A request 0.4-0.7 s after a foreign frame was
+#     answered 2 times in 24; at 0.8 s or more, 24 in 24. Back-to-back requests
+#     to the same device are unaffected. On a shared bus, a master should wait
+#     at least 0.8 s (1 s to be safe) after other traffic before addressing an
+#     MT84SR, batch each device's reads together, and retry once on a timeout.
+#     The device's own unsolicited reports (above) are foreign frames to every
+#     other MT84SR, which is one more reason to set register 30 to 0.
+#   - Writing 0 to register 30 was echoed and read back 0. Whether it survives
+#     a power cycle was not checked.
+#   - Opening the breaker by its handle is reported as status 4 (opened by
+#     hand) and does not start an automatic reclose, with register 9 on and the
+#     device in automatic mode. Register 16 still reads 1, "Automatic
+#     mode-Open-Trip", so "Trip" there means opened, not a fault trip.
+#
 # Interpretation notes -- where the document is unclear and this profile had to
 # decide. Each is worth confirming on hardware. Where the vendor's later
 # protocol document for another of its reclosers, the MT53RS (V1.6,
